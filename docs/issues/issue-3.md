@@ -2,6 +2,7 @@
 
 Is it possible to declare GQL schema in a way that allows returning model objects from query resolvers and serialize them into json later down the line? Let's say I have:
 
+```dart
 @graphQLClass
 @serializable
 abstract class _Todo extends Model {
@@ -9,9 +10,11 @@ abstract class _Todo extends Model {
 
   bool? get isComplete;
 }
+```
 
 and now I'd like my resolver to only care about what model data to return back:
 
+```dart
 final todo = Todo(
   id: '1',
   text: 'Mock Todo',
@@ -30,9 +33,11 @@ field(
     GraphQLFieldInput('id', graphQLString.nonNullable()),
   ],
 )
+```
 
 If I try to run todo query it returns:
 
+```json
 {
   "data": {
     "todo": {
@@ -45,6 +50,7 @@ If I try to run todo query it returns:
     }
   }
 }
+```
 
 Looks like this is because generated todoGraphQLType fields don't specify resolve parameter in which case resolveFieldValue returns null:
 https://github.com/dukefirehawk/graphql_dart/blob/master/graphql_server/lib/graphql_server2.dart#L612

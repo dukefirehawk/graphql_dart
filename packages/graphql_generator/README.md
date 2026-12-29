@@ -128,7 +128,7 @@ The input has a field for each parameter of the unnamed constructor, and for not
 * the doc comment and `@GraphQLDocumentation` of the parameter, or of the field it sets, apply. A type set with `type` or `typeName` must be the nullable one, such as `graphQLId`; it is made non-null if the parameter is;
 * `@exclude`, or `@SerializableField(exclude: true)`, leaves out an optional parameter.
 
-If the schema cannot tell a default value, such as an object, the field is nullable, and the constructor's default is used for `null` too.
+If the schema cannot tell a default value, such as an object, or one that does not fit the type you set, the field is nullable, and the constructor's default is used for `null` too. Such a default must name a static member of its class in full, as `CreateTodo.fallback`.
 
 A class cannot be both a `@graphQLClass` and a `@graphQLInputClass`, as GraphQL needs types of different names.
 

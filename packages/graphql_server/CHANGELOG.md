@@ -6,6 +6,7 @@
 
 * **Breaking:** A document is rejected if operations share a name, or if one without a name is not the only one.
 * **Breaking:** So is a request with a fragment that can never apply, such as `... on Cat` within a `User`.
+* **Breaking:** So is one with an invalid list or input object that has variables in it, such as `{unknown: $x}`, where only its field failed, and a subscription without exactly one root field.
 
 ### New in 9.2.0
 

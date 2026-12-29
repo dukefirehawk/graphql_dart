@@ -130,7 +130,9 @@ class _InputParameter {
 
   DartType get _type => parameter.type;
 
-  bool get _isNullable => _type.nullabilitySuffix == NullabilitySuffix.question;
+  bool get _isNullable =>
+      _type is DynamicType ||
+      _type.nullabilitySuffix == NullabilitySuffix.question;
 
   /// The name in GraphQL, which has no use for the `_` of a private field.
   String get name => parameter.displayName.replaceFirst(RegExp('^_+'), '');
@@ -198,25 +200,73 @@ class _InputParameter {
         'cannot be read in this library.',
       );
     }
-    return declared!.defaultValueCode;
+    // The function is not within the class, whose static members it must name.
+    var owner = declared!.enclosingElement?.enclosingElement;
+    declared.constantInitializer?.accept(
+      _StaticNames(owner, (name) {
+        var qualified = '${owner!.displayName}.$name';
+        _fail(
+          'has a default value that uses "$name", which must be written as '
+          '"$qualified".',
+        );
+      }),
+    );
+    return declared.defaultValueCode;
   }();
+
+  /// The Dart type of the values of the type that `@GraphQLDocumentation` sets;
+  /// `null` if it is not known, as that of a type still to be generated.
+  late final DartType? _explicitValueType = () {
+    var reader = ConstantReader(_graphQLDoc.firstAnnotationOf(_annotated));
+    var name = reader.peek('typeName')?.objectValue.toSymbolValue();
+    DartType? type;
+    if (name != null) {
+      var parts = name.split('.');
+      var scope = clazz.library.firstFragment.scope;
+      if (parts.length > 1) {
+        var prefix = scope.lookup(parts.first).getter;
+        if (prefix is! PrefixElement) return null;
+        scope = prefix.scope;
+      }
+      var getter = scope.lookup(parts.last).getter;
+      if (getter is PropertyAccessorElement) type = getter.returnType;
+    } else {
+      type = reader.peek('type')?.objectValue.toFunctionValue()?.returnType;
+    }
+    if (type is! InterfaceType) return null;
+    var graphQLType = [
+      type,
+      ...type.allSupertypes,
+    ].firstWhereOrNull((type) => type.element.name == 'GraphQLType');
+    return graphQLType?.typeArguments.firstOrNull;
+  }();
+
+  /// Whether the values of the field's GraphQL type have the type of [value].
+  bool _isGraphQLValue(DartObject value) {
+    if (_explicit == null) return true;
+    var type = _explicitValueType, given = value.type;
+    return type != null &&
+        type is! DynamicType &&
+        given != null &&
+        clazz.library.typeSystem.isSubtypeOf(given, type);
+  }
 
   /// The default as a value of the field's GraphQL type, whose enums have
   /// strings as values; `null` if there is none, or if it is not known.
   late final String? _graphQLDefault = switch (_default) {
-    null => null,
-    var value => _literalOf(
+    var value? when _isGraphQLValue(value) => _literalOf(
       value,
-      (_) => 'String',
+      (_) => _explicit == null ? 'String' : null,
       (_, name) => _explicit == null ? "'${_noInterpolation(name)}'" : null,
     ),
+    _ => null,
   };
 
   /// The code of [value], if it is made of literals and of the enum values that
   /// [enumValue] gives the code of, and [enumType] that of their type.
   String? _literalOf(
     DartObject value,
-    String Function(DartType type) enumType,
+    String? Function(DartType type) enumType,
     String? Function(DartType type, String name) enumValue,
   ) {
     if (value.toStringValue() case var string?) {
@@ -229,9 +279,8 @@ class _InputParameter {
       return number.isFinite ? '$number' : null;
     }
     if (value.type?.element is EnumElement) {
-      var name =
-          value.variable?.displayName ??
-          value.getField('_name')?.toStringValue();
+      // Not that of `value.variable`, which can be a constant that holds it.
+      var name = value.getField('_name')?.toStringValue();
       return name == null ? null : enumValue(value.type!, name);
     }
     if (value.toListValue() case var items?) {
@@ -250,7 +299,10 @@ class _InputParameter {
   }
 
   /// The code of [type], of the items of a list for [_literalOf].
-  String? _literalType(DartType type, String Function(DartType type) enumType) {
+  String? _literalType(
+    DartType type,
+    String? Function(DartType type) enumType,
+  ) {
     if (type.element is EnumElement) return enumType(type);
     if (type.isDartCoreList) {
       var item = _literalType(
@@ -340,6 +392,10 @@ class _InputParameter {
         isNullable ? '$value == null ? null : $code' : code;
 
     if (type.isDartCoreDouble) return orNull('($value as num).toDouble()');
+    // An explicit type can be graphQLFloat, for more than the 32 bits of an Int.
+    if (type.isDartCoreInt && _explicit != null) {
+      return orNull('($value as num).toInt()');
+    }
     if (_itemOf(type) case var item?) {
       var variable = 'item${depth == 0 ? '' : depth}';
       var items =
@@ -402,5 +458,34 @@ class _InputParameter {
         ? '${_typeCode(type)}?'
         : _typeCode(type);
     return '$name<${type.typeArguments.map(argument).join(', ')}>';
+  }
+}
+
+/// Finds the static members of [_owner] that code within it uses without its
+/// name, which code elsewhere cannot.
+class _StaticNames extends RecursiveAstVisitor<void> {
+  _StaticNames(this._owner, this._onFound);
+
+  final Element? _owner;
+  final void Function(String name) _onFound;
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    var element = node.element;
+    if (element == null || element.enclosingElement != _owner) return;
+    if (element is! PropertyAccessorElement &&
+        element is! FieldElement &&
+        element is! MethodElement) {
+      return;
+    }
+    var isQualified = switch (node.parent) {
+      PrefixedIdentifier(:var identifier) => identifier == node,
+      PropertyAccess(:var propertyName) => propertyName == node,
+      MethodInvocation(:var methodName, :var target) =>
+        methodName == node && target != null,
+      DotShorthandPropertyAccess() || DotShorthandInvocation() => true,
+      _ => false,
+    };
+    if (!isQualified) _onFound(node.name);
   }
 }

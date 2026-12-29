@@ -144,6 +144,21 @@ void main() {
       ('{ echo(f: 1e999) }', 'argument "f"'),
       ('{ required(id: null) }', 'argument "id"'),
       ('{ name @skip(if: 1) }', 'argument "if"'),
+      // What a variable is within does not depend on its value.
+      (
+        r'query($n: Int) { echo(outer: {gone: $n}) }',
+        'Unexpected field "gone" for type Outer.',
+      ),
+      (
+        r'query($n: Int) { echo(outer: {n: $n, inner: {b: "x"}}) }',
+        'Expected "b" to be',
+      ),
+      (
+        r'query($n: Int) { echo(outer: {n: $n, inner: [{a: "x"}]}) }',
+        'Expected "inner" to be an object.',
+      ),
+      (r'query($n: Int) { echo(list: [$n, "a"]) }', 'Expected "list" to be'),
+      (r'query($n: Int) { echo(n: [$n]) }', 'Expected "n" to be'),
     ],
     'unique input field names': [
       ('{ echo(outer: {n: 1, n: 2}) }', 'only one input field named "n"'),
@@ -1090,9 +1105,150 @@ void main() {
         fails('Expected "f" to be finite.'),
       );
     }
-    await expectLater(run('1e999', '-1e999'), fails('arguments differ'));
     await expectLater(run('1.5', '2.5'), fails('arguments differ'));
     expect(await run('1.5', '1.50'), {'echo': 'x'});
+  });
+
+  test('a repeated number too large for a Float can be compared', () {
+    // One that a scalar of the schema takes is compared as any other.
+    List<GraphQLExceptionError> check(String a, String b) =>
+        graphQL.validateDocument(
+          Parser(
+            scan(
+              'query (\$n: Int) { echo(fragile: [$a, \$n]) '
+              'echo(fragile: [$b, \$n]) }',
+            ),
+          ).parseDocument(),
+        );
+    expect(check('1e999', '1e999'), isEmpty);
+    expect(
+      check('1e999', '-1e999').single.message,
+      contains('arguments differ'),
+    );
+  });
+
+  test('literals with variables are checked but for their values', () async {
+    var input = inputObjectType(
+      'In',
+      inputFields: [
+        inputField('id', graphQLInt.nonNullable()),
+        inputField('d', graphQLInt.nonNullable(), defaultValue: 1),
+        inputField('tags', listOf(graphQLString.nonNullable())),
+        inputField('any', _Fragile()),
+      ],
+    );
+    var graphQL = GraphQL(
+      graphQLSchema(
+        queryType: objectType(
+          'Query',
+          fields: [
+            field(
+              'echo',
+              graphQLString,
+              inputs: [GraphQLFieldInput('i', listOf(input))],
+              resolve: (_, _) => 'x',
+            ),
+          ],
+        ),
+      ),
+    );
+    List<String> errors(String literal) => [
+      for (var e in graphQL.validateDocument(
+        Parser(scan('query (\$x: Int, \$s: String) { echo(i: $literal) }'))
+            .parseDocument(),
+      ))
+        e.message.split('"echo": ').last,
+    ];
+
+    expect(errors(r'{id: $x}'), isEmpty);
+    expect(errors(r'[{id: 1, tags: [$s, "a"]}, $x]'), isEmpty);
+    expect(errors(r'{id: 1, tags: $s}'), isEmpty);
+    // A scalar of the schema may take anything.
+    expect(errors(r'{id: 1, any: {a: [$x]}}'), isEmpty);
+    expect(errors(r'{tags: [$s]}'), [
+      'Field "id", of type Int!, cannot be null.',
+    ]);
+    expect(errors(r'{id: null, tags: [$s, null]}'), [
+      'Field "id", of type Int!, cannot be null.',
+      'An item of "tags" cannot be null.',
+    ]);
+    expect(errors(r'[{id: $x}, {id: $x, a: 1, b: 2}]'), hasLength(2));
+  });
+
+  test('a subscription must have one root field', () async {
+    Stream<Map<String, dynamic>> events(String name) => Stream.value({name: 1});
+    var graphQL = GraphQL(
+      graphQLSchema(
+        queryType: user,
+        subscriptionType: objectType(
+          'Subscription',
+          fields: [
+            for (var name in ['a', 'b'])
+              field<dynamic, dynamic>(
+                name,
+                graphQLInt,
+                resolve: (_, _) {
+                  calls.add(name);
+                  return events(name);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    Future<void> check(
+      String selection, {
+      required bool isValid,
+      bool runs = true,
+      Map<String, dynamic> variables = const {},
+    }) async {
+      var text = 'subscription (\$x: Boolean = true) $selection';
+      expect(
+        graphQL.validateDocument(Parser(scan(text)).parseDocument()),
+        isValid ? isEmpty : hasLength(1),
+        reason: text,
+      );
+      var result = graphQL.parseAndExecute(text, variableValues: variables);
+      if (isValid && runs) {
+        expect(await result, isA<Stream>(), reason: text);
+      } else {
+        await expectLater(result, throwsA(isA<GraphQLException>()));
+      }
+    }
+
+    for (var selection in [
+      '{ a b }',
+      '{ __typename }',
+      '{ x: __typename }',
+      '{ a __typename }',
+      '{ a: a b: a }',
+      '{ a ... { b } }',
+      '{ a @skip(if: true) }',
+      r'{ a b c: a @skip(if: $x) }',
+    ]) {
+      await check(selection, isValid: false);
+    }
+    await check('{ ...F } fragment F on Subscription { a b }', isValid: false);
+    expect(calls, isEmpty);
+
+    for (var selection in [
+      '{ a }',
+      '{ a a }',
+      '{ a ... on Subscription { a } }',
+      '{ a b @skip(if: true) }',
+      '{ a b @include(if: false) }',
+      r'{ a b @skip(if: $x) }',
+      r'{ a @include(if: $x) b @skip(if: $x) }',
+    ]) {
+      await check(selection, isValid: true);
+    }
+    // Only known once it runs.
+    await check(
+      r'{ a b @skip(if: $x) }',
+      isValid: true,
+      runs: false,
+      variables: {'x': false},
+    );
   });
 }
 

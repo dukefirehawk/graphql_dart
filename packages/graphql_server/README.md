@@ -87,7 +87,7 @@ List<GraphQLExceptionError> check(GraphQL graphQL, String text) {
 }
 ```
 
-It checks every operation of the document. The values of variables, with their defaults, are only checked when a request runs, and fragments that no operation uses are not checked.
+It checks every operation of the document. The values of variables, with their defaults, are only checked when a request runs, as are the types of variables within a list or an input object. Fragments that no operation uses are not checked.
 
 ## Limits
 
@@ -192,7 +192,7 @@ Clients can query the schema itself through introspection, which the `GraphQL` c
 
 ## Upgrading
 
-**To 9.2.0:** a document is rejected if operations share a name, if one without a name is not the only one, or if a fragment can never apply. To find such queries, see [Validating without running](#validating-without-running).
+**To 9.2.0:** a document is rejected if operations share a name, if one without a name is not the only one, if a fragment can never apply, or if a list or input object with variables in it is invalid whatever their values. To find such queries, see [Validating without running](#validating-without-running).
 
 **To 9.1.0:** requests are validated before they run, a field that fails leaves the `data` of the others, and clients no longer get the message of what a resolver throws, unless it is a `GraphQLException`. If you use `graphql_generator2`, run it again, as resolvers it generated before fail for some `Map`s.
 

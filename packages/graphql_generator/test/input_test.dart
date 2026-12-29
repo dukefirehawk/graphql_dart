@@ -197,6 +197,88 @@ class Item {
     expect(await compileErrors(source), isEmpty);
   }, timeout: timeout);
 
+  test('gives defaults that fit their GraphQL type', () async {
+    const source = r'''
+enum Size { s, m }
+@graphQLClass
+enum P {
+  low, high;
+  static const normal = low;
+}
+const fallback = P.high;
+final sizeType = enumType<Size>('Size', {'S': Size.s, 'M': Size.m});
+final sizesType = listOf(sizeType.nonNullable());
+
+@graphQLClass
+class Out {}
+
+@graphQLInputClass
+class A {
+  @GraphQLDocumentation(typeName: #graphQLFloat)
+  final int number;
+  @GraphQLDocumentation(typeName: #graphQLId)
+  final String id;
+  @GraphQLDocumentation(typeName: #sizesType)
+  final List<Size> sizes;
+  @GraphQLDocumentation(typeName: #graphQLString)
+  final dynamic meta;
+  final P first;
+  final P second;
+  final String eol;
+  final Object? hidden;
+  A({
+    this.number = 5,
+    this.id = 'x',
+    this.sizes = const [],
+    this.meta,
+    this.first = fallback,
+    this.second = P.normal,
+    this.eol = '\r\n',
+    @exclude this.hidden,
+  });
+}
+''';
+    var code = (await generate(source)).replaceAll(RegExp(r'\s+'), ' ');
+    for (var part in [
+      // An int is no value of a Float, nor a string one of this enum.
+      "inputField('number', graphQLFloat)",
+      "inputField('sizes', sizesType)",
+      "inputField('id', graphQLId.nonNullable(), defaultValue: 'x')",
+      "inputField('meta', graphQLString)",
+      "'first', pGraphQLType.nonNullable(), defaultValue: 'high'",
+      "'second', pGraphQLType.nonNullable(), defaultValue: 'low'",
+      "(input['number'] as num).toInt()",
+      'null ? P.high :',
+      'null ? P.low :',
+      r"defaultValue: '\r\n'",
+    ]) {
+      expect(code, contains(part));
+    }
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('copies a default that names static members in full', () async {
+    const source = '''
+class Inner {
+  final int n;
+  const Inner(this.n);
+  static const zero = Inner(0);
+}
+GraphQLType<Inner, Inner> innerType() => throw '';
+
+@graphQLInputClass
+class A {
+  static const fallback = Inner(1);
+  @GraphQLDocumentation(type: innerType)
+  final Inner a;
+  @GraphQLDocumentation(type: innerType)
+  final Inner b;
+  A({this.a = A.fallback, this.b = Inner.zero});
+}
+''';
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
   group('tells what is wrong with', () {
     for (var (what, source, message) in [
       (
@@ -238,6 +320,13 @@ class Item {
         'a required parameter that is excluded',
         '@graphQLInputClass class A { A(int n, @exclude int b); }',
         'must be optional',
+      ),
+      (
+        'a default that uses a static member without its class',
+        'class B { const B(int n); } GraphQLType t() => graphQLString; '
+            '@graphQLInputClass class A { static const b = B(1); '
+            'A({@GraphQLDocumentation(type: t) B x = b}); }',
+        'must be written as "A.b"',
       ),
       (
         'an enum',

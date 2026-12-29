@@ -2,6 +2,7 @@
 
 The following request with a nested data structure leads to an exception:
 
+```dart
 mutation invite($invitation: EventInput!) {
   push_invitation(event: $invitation)
 }
@@ -13,9 +14,11 @@ mutation invite($invitation: EventInput!) {
       "secret": "1234"
   }
 }
+```
 
 This is the actual result which gets returned:
 
+```json
 {
   "errors": [
     {
@@ -23,17 +26,21 @@ This is the actual result which gets returned:
     }
   ]
 }
+```
 
 This is the expected result:
 
+```json
 {
   "data": {
     "push_invitation": true
   }
 }
+```
 
 The stack trace of the exception is as follows:
 
+```bash
 flutter: Stack Overflow
 flutter: #0      GraphQL.makeLazy (package:graphql_server2/graphql_server2.dart:254:3)
 #1      GraphQL.makeLazy (package:graphql_server2/graphql_server2.dart:261:9)
@@ -59,3 +66,4 @@ flutter: #0      GraphQL.makeLazy (package:graphql_server2/graphql_server2.dart:
 #9344   _CustomZone.bindCallbackGuarded.<anonymous closure> (dart:async/zone.dart:1241:23)
 #9345   _microtaskLoop (dart:async/schedule_microtask.dart:40:21)
 #9346   _startMicrotaskLoop (dart:async/schedule_microtask.dart:49:5)
+```

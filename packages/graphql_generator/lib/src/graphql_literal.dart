@@ -4,9 +4,13 @@ import 'package:code_builder/code_builder.dart';
 ///
 /// **NOTE**: The string is always formatted `'<value>'`. Its `$`s and
 /// backslashes are escaped, as a name or a doc comment may hold one, which
-/// [literalString] would leave to interpolate, or to escape what follows.
+/// [literalString] would leave to interpolate, or to escape what follows. So are
+/// carriage returns, which would end the line.
 Expression literalString2(String? value) {
   return literalString(
-    (value ?? '').replaceAll(r'\', r'\\').replaceAll(r'$', r'\$'),
+    (value ?? '')
+        .replaceAll(r'\', r'\\')
+        .replaceAll(r'$', r'\$')
+        .replaceAll('\r', r'\r'),
   );
 }

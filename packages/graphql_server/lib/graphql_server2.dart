@@ -311,8 +311,9 @@ class GraphQL {
   /// These are the errors for which a request is rejected before it runs, but
   /// for all operations of [document], where a request is only rejected for
   /// those of the operation it runs. The values of variables, with their
-  /// defaults, are only checked by running it, and fragments that no operation
-  /// uses are not checked.
+  /// defaults, are only checked by running it, as are the types of variables
+  /// within a list or an input object. Fragments that no operation uses are not
+  /// checked.
   ///
   /// Look at the `errors` of the [Parser] first, as [document] is incomplete if
   /// it has any.
@@ -577,8 +578,16 @@ class GraphQL {
           if (declared != null && !_variableFits(declared, type)) {
             errors.addAll(_misfit(value, declared, name, type).errors);
           }
-        } else if (_variablesIn(value).isEmpty) {
-          // A value with variables is checked with theirs, when it is used.
+        } else if (_variablesIn(value).isNotEmpty) {
+          // The values of variables are checked with it when it is used.
+          for (var (message, source) in _literalErrors(name, type, value)) {
+            report(
+              'Type coercion error for value of argument "$name" of $owner: '
+              '$message',
+              source.span,
+            );
+          }
+        } else {
           try {
             _coerceInput(name, type, owner, value, value.computeValue({}));
           } on GraphQLException catch (e) {
@@ -742,6 +751,14 @@ class GraphQL {
           : DirectiveLocation.query,
     );
     check(operation.selectionSet, root);
+    if (operation.isSubscription &&
+        !_canHaveOneRootField(document, operation.selectionSet)) {
+      report(
+        'A subscription must select exactly one field, other than '
+        '"__typename".',
+        operation.selectionSet.span,
+      );
+    }
     if (errors.isNotEmpty) throw GraphQLException(errors);
 
     _MergeCheck(
@@ -750,6 +767,132 @@ class GraphQL {
       _innermost,
       maxFields,
     ).check(operation.selectionSet, root);
+  }
+
+  /// Whether [selectionSet], of a subscription, selects one field, unless
+  /// `@skip` or `@include` with a variable decides that when it runs.
+  bool _canHaveOneRootField(
+    DocumentContext document,
+    SelectionSetContext selectionSet,
+  ) {
+    var keys = <String?>{};
+    var visited = <String?>{};
+    var isTypename = false, isConditional = false;
+
+    void collect(SelectionSetContext selectionSet) {
+      for (var selection in selectionSet.selections) {
+        var SelectionContext(:field, :fragmentSpread, :inlineFragment) =
+            selection;
+        Directives holder = (field ?? fragmentSpread ?? inlineFragment)!;
+        if (holder.directives.any(
+          (d) =>
+              d.value != null ||
+              d.arguments.any((a) => _variablesIn(a.value).isNotEmpty),
+        )) {
+          isConditional = true;
+          continue;
+        }
+        if (getDirectiveValue('skip', 'if', holder, <String, dynamic>{}) ==
+                true ||
+            getDirectiveValue('include', 'if', holder, <String, dynamic>{}) ==
+                false) {
+          continue;
+        }
+        if (field != null) {
+          var FieldNameContext(:alias, :name) = field.fieldName;
+          keys.add(alias?.alias ?? name);
+          isTypename |= (alias?.name ?? name) == '__typename';
+        } else if (inlineFragment != null) {
+          collect(inlineFragment.selectionSet);
+        } else if (visited.add(fragmentSpread!.name)) {
+          var fragment = _fragmentsOf(document)[fragmentSpread.name];
+          // An unknown one is reported as such.
+          isConditional |= fragment == null;
+          if (fragment != null) collect(fragment.selectionSet);
+        }
+      }
+    }
+
+    collect(selectionSet);
+    return !isTypename && (keys.length == 1 || (keys.isEmpty && isConditional));
+  }
+
+  /// What is wrong with [value], given for [name] of [type], whatever the values
+  /// of the variables in it are, each with the value that is.
+  Iterable<(String, InputValueContext)> _literalErrors(
+    String name,
+    GraphQLType type,
+    InputValueContext value,
+  ) sync* {
+    if (value is VariableContext) return;
+    if (type is GraphQLNonNullableType) type = type.ofType;
+
+    if (type is GraphQLListType && value is ListValueContext) {
+      for (var item in value.values) {
+        if (type.ofType is GraphQLNonNullableType && item is NullValueContext) {
+          yield ('An item of "$name" cannot be null.', item);
+        } else {
+          yield* _literalErrors(name, type.ofType, item);
+        }
+      }
+      return;
+    }
+    // A single value stands for a list of it.
+    if (type is GraphQLListType) {
+      yield* _literalErrors(name, type.ofType, value);
+      return;
+    }
+    if (type is GraphQLInputObjectType && value is ObjectValueContext) {
+      var given = <String>{};
+      for (var ObjectFieldContext(:nameToken, value: input) in value.fields) {
+        var key = nameToken.text;
+        given.add(key);
+        var field = type.inputFields.firstWhereOrNull((f) => f.name == key);
+        if (field == null) {
+          yield ('Unexpected field "$key" for type ${type.name}.', input);
+        } else if (field.type is GraphQLNonNullableType &&
+            input is NullValueContext) {
+          yield ('Field "$key", of type ${field.type}, cannot be null.', input);
+        } else {
+          yield* _literalErrors(key, field.type, input);
+        }
+      }
+      for (var field in type.inputFields) {
+        if (field.type is GraphQLNonNullableType &&
+            field.defaultValue == null &&
+            !given.contains(field.name)) {
+          yield (
+            'Field "${field.name}", of type ${field.type}, cannot be null.',
+            value,
+          );
+        }
+      }
+      return;
+    }
+    // Any list or object is wrong for these, but a scalar of the schema may
+    // take one, and is not asked without the values of the variables in it.
+    var isKnown =
+        type is GraphQLInputObjectType ||
+        type is GraphQLEnumType ||
+        type is GraphQLNumType ||
+        type is GraphQLStringType ||
+        type is GraphQLBoolType ||
+        type == graphQLDate;
+    if (!isKnown && _variablesIn(value).isNotEmpty) return;
+    var input = value.computeValue({});
+    if (input == null) return;
+    ValidationResult validation;
+    try {
+      validation = type.validate(name, input);
+    } catch (_) {
+      // Thrown by a custom type: an error of the field, once it is run.
+      return;
+    }
+    if (!validation.successful) {
+      for (var message in validation.errors) {
+        yield (message, value);
+      }
+    }
   }
 
   /// The names of the object types that an object of [type] can be of.
