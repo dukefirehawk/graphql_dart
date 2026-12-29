@@ -1,3 +1,4 @@
+import 'package:graphql_schema2/graphql_schema2.dart';
 import 'package:test/test.dart';
 
 import '../example/main.dart';
@@ -66,6 +67,20 @@ void main() {
           reason: '$input',
         );
       }
+    });
+
+    test('takes only whole numbers for an int of type Float', () {
+      expect(read({'text': 'a', 'size': 5000000000}).size, 5000000000);
+      expect(
+        () => read({'text': 'a', 'size': 5.9}),
+        throwsA(
+          isA<GraphQLException>().having(
+            (e) => e.errors.single.message,
+            'message',
+            'Expected "size" to be a whole number.',
+          ),
+        ),
+      );
     });
 
     test('is documented', () {
@@ -247,7 +262,7 @@ class A {
       "inputField('meta', graphQLString)",
       "'first', pGraphQLType.nonNullable(), defaultValue: 'high'",
       "'second', pGraphQLType.nonNullable(), defaultValue: 'low'",
-      "(input['number'] as num).toInt()",
+      "switch (input['number'])",
       'null ? P.high :',
       'null ? P.low :',
       r"defaultValue: '\r\n'",
@@ -255,6 +270,191 @@ class A {
       expect(code, contains(part));
     }
     expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('leaves out excluded fields, however they are set', () async {
+    const source = '''
+class Base {
+  @exclude
+  final String? owner;
+  Base(this.owner);
+}
+
+@graphQLInputClass
+class A {
+  final String t;
+  @exclude
+  final String? _owner;
+  A(this.t, {String? owner}) : _owner = owner;
+  String? get owner => _owner;
+}
+
+@graphQLInputClass
+class B extends Base {
+  final String t;
+  B(this.t, {String? owner}) : super(owner);
+}
+
+@graphQLInputClass
+class C {
+  final String t;
+  @exclude
+  final String? owner;
+  C._(this.t, this.owner);
+  factory C(String t, {String? owner}) => C._(t, owner);
+}
+
+@graphQLInputClass
+class D {
+  final String t;
+  @exclude
+  final String? owner;
+  D(this.t, {@exclude String? by}) : owner = by;
+}
+
+@graphQLInputClass
+abstract class E {
+  factory E(String t, {String? by}) = _E;
+}
+
+class _E implements E {
+  final String t;
+  @exclude
+  final String? by;
+  _E(this.t, {this.by});
+}
+''';
+    var code = await generate(source);
+    expect("inputField('t'".allMatches(code), hasLength(5));
+    expect(code, isNot(contains("'owner'")));
+    expect(code, isNot(contains("'by'")));
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('reads the defaults of a redirecting factory', () async {
+    const source = '''
+@graphQLInputClass
+abstract class A {
+  factory A(int? a, {int n, String? s}) = _A;
+}
+
+class _A implements A {
+  final int? a;
+  final int n;
+  final String? s;
+  _A(this.a, {this.n = 3, this.s});
+}
+''';
+    var code = await generate(source);
+    expect(code, contains("graphQLInt.nonNullable(), defaultValue: 3"));
+    expect(code, contains("input['n'] == null ? 3 : input['n'] as int"));
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('takes the type and description of a field from either', () async {
+    const source = '''
+@graphQLInputClass
+class A {
+  @GraphQLDocumentation(typeName: #graphQLId, description: 'Of the field')
+  final String id;
+  A(@GraphQLDocumentation(description: 'The id') this.id);
+}
+''';
+    var code = (await generate(source)).replaceAll(RegExp(r'\s+'), ' ');
+    expect(
+      code,
+      contains("'id', graphQLId.nonNullable(), description: 'The id'"),
+    );
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('leaves integers of more than 32 bits out of the schema', () async {
+    const source = '''
+@graphQLInputClass
+class A {
+  final int n;
+  final List<int> list;
+  final int most;
+  A({
+    this.n = 5000000000,
+    this.list = const [-2147483649],
+    this.most = 2147483647,
+  });
+}
+''';
+    var code = (await generate(source)).replaceAll(RegExp(r'\s+'), ' ');
+    expect(code, contains("inputField('n', graphQLInt)"));
+    expect(
+      code,
+      contains("inputField('list', listOf(graphQLInt.nonNullable()))"),
+    );
+    expect(code, contains('defaultValue: 2147483647'));
+    expect(code, contains('? 5000000000 :'));
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('takes the values of an explicit type as they are', () async {
+    const source = '''
+enum Size { s, m }
+
+@graphQLInputClass
+class B {
+  final int n;
+  B(this.n);
+}
+GraphQLType<B, String> bType() => throw '';
+GraphQLType<int, int> longType() => throw '';
+
+@graphQLInputClass
+class A {
+  @GraphQLDocumentation(type: bType)
+  final B b;
+  @GraphQLDocumentation(type: bType)
+  final B? maybe;
+  @GraphQLDocumentation(typeName: #graphQLString)
+  final Size size;
+  @GraphQLDocumentation(type: longType)
+  final int long;
+  A(this.b, this.maybe, this.size, this.long);
+}
+''';
+    var code = (await generate(source)).replaceAll(RegExp(r'\s+'), ' ');
+    expect(code, contains("input['b'] is B ? input['b'] as B : bFromInput("));
+    expect(code, contains("input['long'] as int"));
+    expect(await compileErrors(source), isEmpty);
+  }, timeout: timeout);
+
+  test('compiles with constants and imports named as its variables', () async {
+    const others = {
+      'item.dart': '''
+import 'package:graphql_schema2/graphql_schema2.dart';
+@graphQLClass
+enum Size { s, m }
+final GraphQLEnumType<String> sizeGraphQLType =
+    enumTypeFromStrings('Size', ['s', 'm']);
+''',
+    };
+    const imports = "import 'item.dart' as item;";
+    const source = '''
+class I {
+  final int n;
+  const I(this.n);
+}
+const input = 4;
+GraphQLType<I, String> iType() => throw '';
+
+@graphQLInputClass
+class A {
+  @GraphQLDocumentation(type: iType)
+  final I i;
+  final List<item.Size> sizes;
+  A({this.i = const I(input), required this.sizes});
+}
+''';
+    expect(
+      await compileErrors(source, others: others, imports: imports),
+      isEmpty,
+    );
   }, timeout: timeout);
 
   test('copies a default that names static members in full', () async {
@@ -327,6 +527,23 @@ class A {
             '@graphQLInputClass class A { static const b = B(1); '
             'A({@GraphQLDocumentation(type: t) B x = b}); }',
         'must be written as "A.b"',
+      ),
+      (
+        'a parameter that may set an excluded field',
+        '@graphQLInputClass class A { @exclude final String? owner; '
+            'A({String? by}) : owner = by; }',
+        'may set the excluded field "owner"',
+      ),
+      (
+        'two parameters of one name',
+        '@graphQLInputClass class A { final int _x; final int x; '
+            'A(this._x, this.x); }',
+        'several parameters for the field "x"',
+      ),
+      (
+        'a default value that cannot be read',
+        '@graphQLInputClass class A { external factory A({int n}); }',
+        'default value cannot be read',
       ),
       (
         'an enum',

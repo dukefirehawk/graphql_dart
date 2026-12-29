@@ -40,10 +40,22 @@ class _GraphQLInputGenerator extends GeneratorForAnnotation<GraphQLInputClass> {
 
     var fields = <Expression>[];
     var arguments = <String>[];
+    var names = <String>{};
+    var map = _unusedName(element, 'input');
     for (var parameter in constructor.formalParameters) {
       var input = _InputParameter(element, parameter);
-      var argument = input.isExcluded ? input.excludedArgument : input.argument;
-      if (!input.isExcluded) fields.add(input.field);
+      var argument = input.isExcluded
+          ? input.excludedArgument
+          : input.argumentOf(map);
+      if (!input.isExcluded) {
+        if (!names.add(input.name)) {
+          fail(
+            'The constructor of "$name", a @graphQLInputClass, has several '
+            'parameters for the field "${input.name}".',
+          );
+        }
+        fields.add(input.field);
+      }
       if (argument == null) continue;
       arguments.add(
         parameter.isNamed ? '${parameter.displayName}: $argument' : argument,
@@ -82,14 +94,14 @@ class _GraphQLInputGenerator extends GeneratorForAnnotation<GraphQLInputClass> {
           (b) => b
             ..name = '${variable}FromInput'
             ..docs.addAll([
-              '/// Creates a [$name] from [input], an argument of type '
+              '/// Creates a [$name] from [$map], an argument of type '
                   '[${variable}GraphQLType].',
             ])
             ..returns = refer(name)
             ..requiredParameters.add(
               Parameter(
                 (b) => b
-                  ..name = 'input'
+                  ..name = map
                   ..type = refer('Map<String, dynamic>'),
               ),
             )
@@ -102,31 +114,99 @@ class _GraphQLInputGenerator extends GeneratorForAnnotation<GraphQLInputClass> {
   }
 }
 
+/// [name], or one like it, that hides nothing which code in the library of
+/// [clazz] can refer to, such as a constant or the prefix of an import.
+String _unusedName(ClassElement clazz, String name) {
+  var scope = clazz.library.firstFragment.scope;
+  while (scope.lookup(name).getter != null) {
+    name = '${name}_';
+  }
+  return name;
+}
+
 /// A parameter of the constructor of [clazz], as a field of its input type.
 class _InputParameter {
-  _InputParameter(this.clazz, this.parameter)
-    : _sources = [parameter, ..._fieldOf(clazz, parameter)];
+  _InputParameter(this.clazz, this.parameter);
 
   final ClassElement clazz;
   final FormalParameterElement parameter;
 
-  /// Where annotations and doc comments are: the parameter, and its field.
-  final List<Element> _sources;
-
-  /// The field that [parameter] sets, also that of a superclass, and its getter.
-  static List<Element> _fieldOf(
-    ClassElement clazz,
-    FormalParameterElement parameter,
-  ) {
-    FormalParameterElement? declared = parameter;
-    while (declared is SuperFormalParameterElement) {
-      declared = declared.superConstructorParameter;
+  /// [parameter], and those it passes its value to: of a superclass, as
+  /// `super.x`, and of the constructor that a factory redirects to.
+  late final List<FormalParameterElement> _chain = () {
+    var chain = [parameter];
+    while (true) {
+      var last = chain.last;
+      var next = last is SuperFormalParameterElement
+          ? last.superConstructorParameter
+          : _redirected(last);
+      if (next == null || chain.contains(next)) return chain;
+      chain.add(next);
     }
-    var field = declared is FieldFormalParameterElement
-        ? declared.field
-        : clazz.getField(parameter.displayName);
-    return [?field, ?field?.getter];
+  }();
+
+  static FormalParameterElement? _redirected(FormalParameterElement parameter) {
+    var constructor = parameter.enclosingElement;
+    if (constructor is! ConstructorElement || !constructor.isFactory) {
+      return null;
+    }
+    var others = constructor.redirectedConstructor?.formalParameters;
+    if (others == null) return null;
+    if (parameter.isNamed) {
+      return others.firstWhereOrNull(
+        (p) => p.isNamed && p.displayName == parameter.displayName,
+      );
+    }
+    return others.elementAtOrNull(
+      constructor.formalParameters.indexOf(parameter),
+    );
   }
+
+  /// Where annotations and doc comments are: the parameter, those of [_chain],
+  /// and the field that it sets, with its getter.
+  late final List<Element> _sources = () {
+    var last = _chain.last;
+    if (last is FieldFormalParameterElement) {
+      return [..._chain, ?last.field, ?last.field?.getter];
+    }
+
+    // It is not known which field the constructor sets with it, so it is that
+    // of the same name, which can be private.
+    var classes = {
+      for (var type in [
+        clazz.thisType,
+        if (last.enclosingElement?.enclosingElement case ClassElement owner)
+          owner.thisType,
+      ]) ...[type.element, ...type.allSupertypes.map((t) => t.element)],
+    };
+    var fields = [
+      for (var type in classes)
+        for (var field in type.fields)
+          if (!field.isStatic) field,
+    ];
+    var sources = <Element>[
+      ..._chain,
+      for (var field in fields)
+        if (_publicName(field) == name) ...[field, ?field.getter],
+    ];
+    if (sources.length == _chain.length && !_isExcludedBy(sources)) {
+      for (var field in fields) {
+        if (!_isExcludedBy([field, ?field.getter])) continue;
+        _fail(
+          'may set the excluded field "${field.displayName}", which cannot be '
+          'told. Name the parameter as the field it sets, or annotate it with '
+          '@exclude too.',
+        );
+      }
+    }
+    return sources;
+  }();
+
+  static bool _isExcludedBy(List<Element> sources) =>
+      _hasExclusion(sources, unless: 'canDeserialize');
+
+  static String _publicName(Element element) =>
+      element.displayName.replaceFirst(RegExp('^_+'), '');
 
   DartType get _type => parameter.type;
 
@@ -135,18 +215,18 @@ class _InputParameter {
       _type.nullabilitySuffix == NullabilitySuffix.question;
 
   /// The name in GraphQL, which has no use for the `_` of a private field.
-  String get name => parameter.displayName.replaceFirst(RegExp('^_+'), '');
+  String get name => _publicName(parameter);
 
-  late final Element _annotated = _sources.firstWhere(
-    _graphQLDoc.hasAnnotationOf,
-    orElse: () => parameter,
-  );
+  /// The first of [_sources] whose `@GraphQLDocumentation` sets a type.
+  late final Element? _typed = _sources.firstWhereOrNull((source) {
+    var reader = ConstantReader(_graphQLDoc.firstAnnotationOf(source));
+    return reader.peek('typeName') != null || reader.peek('type') != null;
+  });
 
-  late final Expression? _explicit = _explicitType(
-    clazz,
-    parameter,
-    _annotated,
-  );
+  late final Expression? _explicit = switch (_typed) {
+    null => null,
+    var source => _explicitType(clazz, parameter, source),
+  };
 
   Never _fail(String message) => throw InvalidGenerationSourceError(
     'The parameter "${parameter.displayName}" of "${clazz.displayName}", a '
@@ -154,7 +234,7 @@ class _InputParameter {
     element: parameter,
   );
 
-  bool get isExcluded => _hasExclusion(_sources, unless: 'canDeserialize');
+  bool get isExcluded => _isExcludedBy(_sources);
 
   /// What an excluded parameter is given; `null` to leave it out.
   String? get excludedArgument {
@@ -165,16 +245,19 @@ class _InputParameter {
     return parameter.isNamed ? null : _defaultCode ?? 'null';
   }
 
+  /// The parameter of [_chain] that declares the default.
+  late final FormalParameterElement? _defaulted = parameter.isRequired
+      ? null
+      : _chain.firstWhereOrNull((p) => p.constantInitializer != null);
+
   /// The default of the parameter, if it is not `null`.
   late final DartObject? _default = () {
-    FormalParameterElement? declared = parameter;
-    if (!parameter.hasDefaultValue) return null;
-    var value = declared.computeConstantValue();
-    while (value == null && declared is SuperFormalParameterElement) {
-      declared = declared.superConstructorParameter;
-      value = declared?.computeConstantValue();
+    var value = _defaulted?.computeConstantValue();
+    if (value != null && !value.isNull) return value;
+    if (parameter.isOptional && !_isNullable) {
+      _fail('is optional, but its default value cannot be read.');
     }
-    return value == null || value.isNull ? null : value;
+    return null;
   }();
 
   /// The code of [_default] in the library of [clazz]; `null` without one.
@@ -188,20 +271,15 @@ class _InputParameter {
     );
     if (literal != null) return literal;
 
-    FormalParameterElement? declared = parameter;
-    while (declared is SuperFormalParameterElement &&
-        declared.superConstructorParameter?.defaultValueCode ==
-            declared.defaultValueCode) {
-      declared = declared.superConstructorParameter;
-    }
-    if (declared?.library != clazz.library) {
+    var declared = _defaulted!;
+    if (declared.library != clazz.library) {
       _fail(
-        'needs a default value of its own, as that of its superclass '
-        'cannot be read in this library.',
+        'needs a default value of its own, as that of another library cannot '
+        'be read in this one.',
       );
     }
     // The function is not within the class, whose static members it must name.
-    var owner = declared!.enclosingElement?.enclosingElement;
+    var owner = declared.enclosingElement?.enclosingElement;
     declared.constantInitializer?.accept(
       _StaticNames(owner, (name) {
         var qualified = '${owner!.displayName}.$name';
@@ -217,7 +295,7 @@ class _InputParameter {
   /// The Dart type of the values of the type that `@GraphQLDocumentation` sets;
   /// `null` if it is not known, as that of a type still to be generated.
   late final DartType? _explicitValueType = () {
-    var reader = ConstantReader(_graphQLDoc.firstAnnotationOf(_annotated));
+    var reader = ConstantReader(_graphQLDoc.firstAnnotationOf(_typed!));
     var name = reader.peek('typeName')?.objectValue.toSymbolValue();
     DartType? type;
     if (name != null) {
@@ -243,6 +321,7 @@ class _InputParameter {
 
   /// Whether the values of the field's GraphQL type have the type of [value].
   bool _isGraphQLValue(DartObject value) {
+    if (!_fitsInt(value)) return false;
     if (_explicit == null) return true;
     var type = _explicitValueType, given = value.type;
     return type != null &&
@@ -319,6 +398,13 @@ class _InputParameter {
         : null;
   }
 
+  /// Whether the integers in [value] have the 32 bits of an `Int`.
+  static bool _fitsInt(DartObject value) {
+    var number = value.toIntValue();
+    if (number != null) return number == number.toSigned(32);
+    return value.toListValue()?.every(_fitsInt) ?? true;
+  }
+
   /// The field of the input type.
   Expression get field {
     var type = _explicit ?? _typeOf(_type);
@@ -332,24 +418,23 @@ class _InputParameter {
     if (_graphQLDefault case var value?) {
       named['defaultValue'] = CodeExpression(Code(value));
     }
-    var docComment = _sources
-        .map((source) => source.documentationComment)
-        .nonNulls
-        .firstOrNull;
-    _applyDescription(named, _annotated, docComment);
+    for (var source in _sources) {
+      _applyDescription(named, source, source.documentationComment);
+      if (named.containsKey('description')) break;
+    }
     return refer('inputField').call([literalString2(name), type], named);
   }
 
-  /// The code of the constructor's argument, read from the map `input`.
-  String get argument {
+  /// The code of the constructor's argument, read from the map [input].
+  String argumentOf(String input) {
     var key = "'${_noInterpolation(name)}'";
-    var value = _read(_type, 'input[$key]', 0);
+    var value = _read(_type, '$input[$key]', 0);
     var defaultCode = _defaultCode;
     if (defaultCode == null) return value;
     // A given null is not replaced by the default, if it can be the value.
     return _isNullable
-        ? 'input.containsKey($key) ? $value : $defaultCode'
-        : 'input[$key] == null ? $defaultCode : $value';
+        ? '$input.containsKey($key) ? $value : $defaultCode'
+        : '$input[$key] == null ? $defaultCode : $value';
   }
 
   /// The nullable GraphQL type of [type].
@@ -393,11 +478,29 @@ class _InputParameter {
 
     if (type.isDartCoreDouble) return orNull('($value as num).toDouble()');
     // An explicit type can be graphQLFloat, for more than the 32 bits of an Int.
-    if (type.isDartCoreInt && _explicit != null) {
-      return orNull('($value as num).toInt()');
+    if (type.isDartCoreInt &&
+        _explicit != null &&
+        !(_explicitValueType?.isDartCoreInt ?? false)) {
+      var number = _unusedName(clazz, 'number');
+      return orNull(
+        'switch ($value) { '
+        'final num $number when $number.isFinite && '
+        '$number == $number.toInt() => $number.toInt(), '
+        '_ => throw GraphQLException.fromMessage('
+        "'Expected \"${_noInterpolation(name)}\" to be a whole number.') }",
+      );
     }
+    // Another explicit type can give the values of the class or enum itself.
+    String unlessGiven(String code) {
+      if (_explicit == null) return code;
+      var name = _typeCode(type);
+      // Only a variable is promoted by the test.
+      var given = value.endsWith(']') ? '$value as $name' : value;
+      return '$value is $name ? $given : $code';
+    }
+
     if (_itemOf(type) case var item?) {
-      var variable = 'item${depth == 0 ? '' : depth}';
+      var variable = _unusedName(clazz, 'item${depth == 0 ? '' : depth}');
       var items =
           'for (final $variable in $value as Iterable) '
           '${_read(item, variable, depth + 1)}';
@@ -405,14 +508,11 @@ class _InputParameter {
     }
     if (_isInputClass(type)) {
       var create = _generatedName(type, 'FromInput');
-      return orNull('$create($value as Map<String, dynamic>)');
+      return orNull(unlessGiven('$create($value as Map<String, dynamic>)'));
     }
     if (type.element is EnumElement) {
-      var name = _typeCode(type);
-      var byName = '$name.values.byName($value as String)';
-      // An explicit type can have the enum's values, or their names.
       return orNull(
-        _explicit == null ? byName : '$value is $name ? $value : $byName',
+        unlessGiven('${_typeCode(type)}.values.byName($value as String)'),
       );
     }
     return '$value as ${_typeCode(type)}${isNullable ? '?' : ''}';

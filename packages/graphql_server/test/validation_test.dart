@@ -1175,6 +1175,35 @@ void main() {
     expect(errors(r'[{id: $x}, {id: $x, a: 1, b: 2}]'), hasLength(2));
   });
 
+  test('literals with variables can be of any type that takes them', () async {
+    var graphQL = GraphQL(
+      graphQLSchema(
+        queryType: objectType(
+          'Query',
+          fields: [
+            field(
+              'echo',
+              graphQLString,
+              inputs: [
+                GraphQLFieldInput('csv', _Csv()),
+                GraphQLFieldInput('open', _OpenInput('Open')),
+              ],
+              resolve: (_, args) => '${args['csv'] ?? args['open']}',
+            ),
+          ],
+        ),
+      ),
+    );
+    for (var (text, result) in [
+      (r'query ($x: String) { echo(csv: [$x, "b"]) }', 'a,b'),
+      (r'query ($x: String) { echo(open: {any: $x}) }', '{any: a}'),
+    ]) {
+      expect(await graphQL.parseAndExecute(text, variableValues: {'x': 'a'}), {
+        'echo': result,
+      }, reason: text);
+    }
+  });
+
   test('a subscription must have one root field', () async {
     Stream<Map<String, dynamic>> events(String name) => Stream.value({name: 1});
     var graphQL = GraphQL(
@@ -1250,6 +1279,27 @@ void main() {
       variables: {'x': false},
     );
   });
+}
+
+/// A string that is also given as the list of its parts.
+class _Csv extends GraphQLStringType {
+  @override
+  ValidationResult<String> validate(String key, input) => super.validate(
+    key,
+    input is List && !input.contains(null) ? input.join(',') : input,
+  );
+}
+
+/// An input object that takes any field.
+class _OpenInput extends GraphQLInputObjectType {
+  _OpenInput(super.name);
+
+  @override
+  ValidationResult<Map<String, dynamic>> validate(String key, input) =>
+      ValidationResult.ok((input as Map).cast());
+
+  @override
+  Map<String, dynamic> deserialize(Map serialized) => serialized.cast();
 }
 
 class _Fragile extends GraphQLScalarType<String, String> {

@@ -817,6 +817,15 @@ class GraphQL {
     return !isTypename && (keys.length == 1 || (keys.isEmpty && isConditional));
   }
 
+  static final _builtInTypes = <GraphQLType>[
+    graphQLString,
+    graphQLId,
+    graphQLInt,
+    graphQLFloat,
+    graphQLBoolean,
+    graphQLDate,
+  ];
+
   /// What is wrong with [value], given for [name] of [type], whatever the values
   /// of the variables in it are, each with the value that is.
   Iterable<(String, InputValueContext)> _literalErrors(
@@ -842,7 +851,11 @@ class GraphQL {
       yield* _literalErrors(name, type.ofType, value);
       return;
     }
-    if (type is GraphQLInputObjectType && value is ObjectValueContext) {
+    // Subclasses may take what the types themselves do not.
+    var isInputObject = type.runtimeType == GraphQLInputObjectType;
+    if (type is GraphQLInputObjectType &&
+        isInputObject &&
+        value is ObjectValueContext) {
       var given = <String>{};
       for (var ObjectFieldContext(:nameToken, value: input) in value.fields) {
         var key = nameToken.text;
@@ -869,15 +882,11 @@ class GraphQL {
       }
       return;
     }
-    // Any list or object is wrong for these, but a scalar of the schema may
-    // take one, and is not asked without the values of the variables in it.
+    // Any list or object is wrong for these, but another type may take one, and
+    // is not asked without the values of the variables in it.
     var isKnown =
-        type is GraphQLInputObjectType ||
-        type is GraphQLEnumType ||
-        type is GraphQLNumType ||
-        type is GraphQLStringType ||
-        type is GraphQLBoolType ||
-        type == graphQLDate;
+        isInputObject ||
+        _builtInTypes.any((builtIn) => identical(type, builtIn));
     if (!isKnown && _variablesIn(value).isNotEmpty) return;
     var input = value.computeValue({});
     if (input == null) return;

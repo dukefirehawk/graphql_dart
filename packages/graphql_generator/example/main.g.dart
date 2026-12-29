@@ -83,6 +83,12 @@ final GraphQLInputObjectType createTodoGraphQLType = inputObjectType(
     ),
     inputField('due', graphQLDate),
     inputField('hours', graphQLFloat),
+    inputField(
+      'size',
+      graphQLFloat,
+      description:
+          'In bytes, which can need more than the 32 bits of an `Int`.',
+    ),
     inputField('subtasks', listOf(createTodoGraphQLType.nonNullable())),
   ],
 );
@@ -98,6 +104,15 @@ CreateTodo createTodoFromInput(Map<String, dynamic> input) => CreateTodo(
       : [for (final item in input['tags'] as Iterable) item as String],
   due: input['due'] as DateTime?,
   hours: input['hours'] == null ? null : (input['hours'] as num).toDouble(),
+  size: input['size'] == null
+      ? null
+      : switch (input['size']) {
+          final num number when number.isFinite && number == number.toInt() =>
+            number.toInt(),
+          _ => throw GraphQLException.fromMessage(
+            'Expected "size" to be a whole number.',
+          ),
+        },
   subtasks: input['subtasks'] == null
       ? null
       : [

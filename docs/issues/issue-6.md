@@ -2,15 +2,18 @@
 
 I am trying to run mutations like the following, passing an array of objects in my input parameters:
 
+```js
 mutation {
     people_insert(input: { people: [{ name: "Bob", age: 25 }]}) { 
         success, 
         message
     } 
 }
+```
 
 I have defined my schema inputs and return objects like so:
 
+```dart
 final personInsertInput = inputObjectType("person_input", inputFields: [
     inputField("name", graphQLString.nonNullable()),
     inputField("age", graphQLInt.nonNullable())
@@ -24,9 +27,11 @@ final peopleInsertResult = objectType("people_insert_result", fields: [
     field("success", graphQLBoolean.nonNullable()),
     field("message", graphQLString.nonNullable())
 ]);
+```
 
 And a mutation object for inserting like this:
 
+```js
 var mutationType = objectType("Mutation",
     fields:[      
       field(
@@ -40,9 +45,11 @@ var mutationType = objectType("Mutation",
           return { 'success': true, 'message': 'record(s) inserted.' };
         }
       )]);
+```
 
 When I run the above mutation I get the following response:
 
+```json
 {
   "errors": [
     {
@@ -65,20 +72,24 @@ When I run the above mutation I get the following response:
     }
   ]
 }
+```
 
 Have I missed something in my schema definitions or is this not possible yet?
 
 Ideally I'd like to run mutations like this:
 
+```js
 mutation($input: people_insert_input!) {
     people_insert(input: $input) { 
         success, 
         message
     } 
 }
+```
 
 Passing variables like so:
 
+```json
 {
    "input": {   
        "people" : [{
@@ -87,9 +98,11 @@ Passing variables like so:
        }]
    }
 }
+```
 
 But this also results in an error:
 
+```json
 {
     "errors": [
         {
@@ -97,29 +110,36 @@ But this also results in an error:
         }
     ]
 }
+```
 
 I've found that if I change my peopleInsertInput to:
 
+```dart
 final peopleInsertInput = inputObjectType("people_insert_input", inputFields: [
     inputField("people", listOf(personInsertInput.nonNullable()))
 ]);
+```
 
 Mutations like this work now:
 
+```js
 mutation {
     people_insert(input: { people: [{ name: "Bob", age: 25 }]}) { 
         success, 
         message
     } 
 }
+```
 
 But if I try to run mutations like this (passing in the $input type):
 
+```js
 mutation($input: people_insert_input!) {
     people_insert(input: $input) { 
         success, 
         message
     } 
 }
+```
 
 I get a stack overflow exception on the GraphQL.makeLazy() method. Looks to be in an infinite loop in the recursive function.

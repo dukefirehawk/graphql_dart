@@ -53,8 +53,9 @@ If I try to run todo query it returns:
 ```
 
 Looks like this is because generated todoGraphQLType fields don't specify resolve parameter in which case resolveFieldValue returns null:
-https://github.com/dukefirehawk/graphql_dart/blob/master/graphql_server/lib/graphql_server2.dart#L612
+<https://github.com/dukefirehawk/graphql_dart/blob/master/graphql_server/lib/graphql_server2.dart#L612>
 
+```dart
 /// Auto-generated from [Todo].
 final GraphQLObjectType todoGraphQLType =
     objectType('Todo', isInterface: false, interfaces: [], fields: [
@@ -65,9 +66,11 @@ final GraphQLObjectType todoGraphQLType =
   field('is_complete', graphQLBoolean),
   field('idAsInt', graphQLInt)
 ]);
+```
 
 If I try to manually edit generated file to resolve e.g. id value and declare generic type arguments, I get static analysis error because generic type args of type parameters don't match anymore:
 
+```dart
 field<String?, Todo>(
   'id',
   // The argument type 'GraphQLScalarType<String, String>' can't be assigned to the parameter type 'GraphQLType<String?, Todo>'.
@@ -76,5 +79,6 @@ field<String?, Todo>(
     return serialized.id;
   },
 )
+```
 
 Is what I'm trying to achieve possible to implement using Angel? I have a feeling that I'm missing some important part here.

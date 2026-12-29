@@ -25,6 +25,11 @@ class CreateTodo {
   final List<String> tags;
   final DateTime? due;
   final double? hours;
+
+  /// In bytes, which can need more than the 32 bits of an `Int`.
+  @GraphQLDocumentation(typeName: #graphQLFloat)
+  final int? size;
+
   final List<CreateTodo>? subtasks;
 
   CreateTodo({
@@ -33,6 +38,7 @@ class CreateTodo {
     this.tags = const [],
     this.due,
     this.hours,
+    this.size,
     this.subtasks,
   });
 }
