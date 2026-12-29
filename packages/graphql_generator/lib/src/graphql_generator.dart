@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/nullability_suffix.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:angel3_model/angel3_model.dart';
 import 'package:angel3_serialize_generator/angel3_serialize_generator.dart';
@@ -12,9 +14,14 @@ import 'package:graphql_schema2/graphql_schema2.dart';
 import 'package:recase/recase.dart';
 import 'package:source_gen/source_gen.dart';
 
+part 'graphql_input_generator.dart';
+
 /// Generates GraphQL schemas, statically.
 Builder graphQLBuilder(BuilderOptions _) {
-  return SharedPartBuilder([_GraphQLGenerator()], 'graphql_generator2');
+  return SharedPartBuilder([
+    _GraphQLGenerator(),
+    _GraphQLInputGenerator(),
+  ], 'graphql_generator2');
 }
 
 var _docComment = RegExp(r'^/// ?', multiLine: true);
@@ -34,17 +41,90 @@ const _serializableField = TypeChecker.fromUrl(
 /// its getter: `@SerializableField(exclude: true)` or `@exclude`, unless it
 /// may still be serialized. Read here, as the serializer's context records
 /// exclusions only of the fields it serializes, which a `final` field is not.
-bool _isExcluded(FieldElement field) {
-  for (var element in <Element>[field, ?field.getter]) {
+bool _isExcluded(FieldElement field) =>
+    _hasExclusion([field, ?field.getter], unless: 'canSerialize');
+
+/// Whether an annotation of [elements] excludes them, and does not set [unless].
+bool _hasExclusion(Iterable<Element> elements, {required String unless}) {
+  for (var element in elements) {
     for (var annotation in _serializableField.annotationsOf(element)) {
       var reader = ConstantReader(annotation);
       if (reader.peek('exclude')?.boolValue == true &&
-          reader.peek('canSerialize')?.boolValue != true) {
+          reader.peek(unless)?.boolValue != true) {
         return true;
       }
     }
   }
   return false;
+}
+
+/// The name of [element] in the code of [library], with the prefix of the
+/// import it comes from, if it has one; `null` if it is not imported.
+String? _nameIn(LibraryElement library, Element element) {
+  var name = element.displayName;
+  if (element.library == library) return name;
+  String? prefixed;
+  for (var import in library.firstFragment.libraryImports) {
+    var prefix = import.prefix?.element.displayName;
+    var key = prefix == null ? name : '$prefix.$name';
+    if (import.namespace.get2(key) != element) continue;
+    if (prefix == null) return name;
+    prefixed ??= key;
+  }
+  return prefixed;
+}
+
+/// The type that the `@GraphQLDocumentation` of [annotated] gives [member], a
+/// field or parameter of [clazz]; `null` if it gives none.
+Expression? _explicitType(
+  ClassElement clazz,
+  Element member,
+  Element annotated,
+) {
+  var doc = _graphQLDoc.firstAnnotationOf(annotated);
+  if (doc == null) return null;
+  var reader = ConstantReader(doc);
+  var typeName = reader.peek('typeName')?.objectValue.toSymbolValue();
+  if (typeName != null) return refer(typeName);
+
+  // A callback that returns the type: a top-level function or a static method.
+  var typeOf = reader.peek('type')?.objectValue.toFunctionValue();
+  if (typeOf == null) return null;
+  var owner = typeOf.enclosingElement;
+  var isStatic = owner is InstanceElement;
+  var function = _nameIn(clazz.library, isStatic ? owner : typeOf);
+  if (function == null) {
+    throw InvalidGenerationSourceError(
+      'The library of "${clazz.displayName}" must import '
+      '"${typeOf.displayName}", which gives the type of its '
+      'field "${member.displayName}".',
+      element: member,
+    );
+  }
+  return refer(isStatic ? '$function.${typeOf.displayName}' : function)
+      .call([]);
+}
+
+/// Adds the description of [element], from its [docComment] or annotation.
+void _applyDescription(
+  Map<String, Expression> named,
+  Element element,
+  String? docComment,
+) {
+  var docString = docComment;
+
+  if (docString == null && _graphQLDoc.hasAnnotationOf(element)) {
+    var ann = _graphQLDoc.firstAnnotationOf(element);
+    var cr = ConstantReader(ann);
+
+    docString = cr.peek('description')?.stringValue;
+  }
+
+  if (docString != null) {
+    named['description'] = literalString2(
+      docString.replaceAll(_docComment, ''),
+    );
+  }
 }
 
 var _graphQLClassTypeChecker = TypeChecker.typeNamed(GraphQLClass);
@@ -92,22 +172,6 @@ class _GraphQLGenerator extends GeneratorForAnnotation<GraphQLClass> {
       if (_graphQLClassTypeChecker.hasAnnotationOf(type.element)) return type;
     }
     return null;
-  }
-
-  /// The name of [element] in the code of [library], with the prefix of the
-  /// import it comes from, if it has one; `null` if it is not imported.
-  String? _nameIn(LibraryElement library, Element element) {
-    var name = element.displayName;
-    if (element.library == library) return name;
-    String? prefixed;
-    for (var import in library.firstFragment.libraryImports) {
-      var prefix = import.prefix?.element.displayName;
-      var key = prefix == null ? name : '$prefix.$name';
-      if (import.namespace.get2(key) != element) continue;
-      if (prefix == null) return name;
-      prefixed ??= key;
-    }
-    return prefixed;
   }
 
   /// The classes whose GraphQL types that of [clazz] implements: those it
@@ -183,27 +247,6 @@ class _GraphQLGenerator extends GeneratorForAnnotation<GraphQLClass> {
 
     // Nothing else is allowed.
     throw 'Cannot infer the GraphQL type for field $className.$name (type=$type).';
-  }
-
-  void _applyDescription(
-    Map<String, Expression> named,
-    Element element,
-    String? docComment,
-  ) {
-    var docString = docComment;
-
-    if (docString == null && _graphQLDoc.hasAnnotationOf(element)) {
-      var ann = _graphQLDoc.firstAnnotationOf(element);
-      var cr = ConstantReader(ann);
-
-      docString = cr.peek('description')?.stringValue;
-    }
-
-    if (docString != null) {
-      named['description'] = literalString2(
-        docString.replaceAll(_docComment, ''),
-      );
-    }
   }
 
   /// Adds the reason of the `@Deprecated` of [element], if it has one.
@@ -376,40 +419,7 @@ class _GraphQLGenerator extends GeneratorForAnnotation<GraphQLClass> {
             );
 
             // Pick the type.
-            var doc = _graphQLDoc.firstAnnotationOf(docEl);
-
-            Expression? type;
-
-            if (doc != null) {
-              var cr = ConstantReader(doc);
-              var typeName = cr.peek('typeName')?.objectValue.toSymbolValue();
-
-              // A callback that returns the type: a top-level function or a
-              // static method.
-              var typeOf = cr.peek('type')?.objectValue.toFunctionValue();
-
-              if (typeName != null) {
-                type = refer(typeName);
-              } else if (typeOf != null) {
-                var owner = typeOf.enclosingElement;
-                var isStatic = owner is InstanceElement;
-                var function = _nameIn(
-                  clazz.library,
-                  isStatic ? owner : typeOf,
-                );
-                if (function == null) {
-                  throw InvalidGenerationSourceError(
-                    'The library of "${clazz.displayName}" must import '
-                    '"${typeOf.displayName}", which gives the type of its '
-                    'field "${field.displayName}".',
-                    element: field,
-                  );
-                }
-                type = refer(
-                  isStatic ? '$function.${typeOf.displayName}' : function,
-                ).call([]);
-              }
-            }
+            var type = _explicitType(clazz, field, docEl);
 
             // The "id" field of a `Model` is an ID.
             if (field.displayName == 'id' &&

@@ -305,6 +305,47 @@ class GraphQL {
     );
   }
 
+  /// The errors of a parsed [document], found without running it; empty if it
+  /// is valid.
+  ///
+  /// These are the errors for which a request is rejected before it runs, but
+  /// for all operations of [document], where a request is only rejected for
+  /// those of the operation it runs. The values of variables, with their
+  /// defaults, are only checked by running it, and fragments that no operation
+  /// uses are not checked.
+  ///
+  /// Look at the `errors` of the [Parser] first, as [document] is incomplete if
+  /// it has any.
+  List<GraphQLExceptionError> validateDocument(DocumentContext document) {
+    var errors = <GraphQLExceptionError>[];
+    // Operations that share a fragment have the same errors in it.
+    var reported = <String>{};
+    bool isValid(void Function() check) {
+      try {
+        check();
+        return true;
+      } on GraphQLException catch (e) {
+        errors.addAll(
+          e.errors.where((e) => reported.add(json.encode(e.toJson()))),
+        );
+        return false;
+      }
+    }
+
+    _fragments[document] = _readFragments(document);
+    isValid(() => _checkOperationNames(document));
+    var operations = document.definitions
+        .whereType<OperationDefinitionContext>();
+    if (operations.isEmpty) isValid(() => getOperation(document, null));
+    // The other checks would not end for a fragment that spreads itself.
+    if (isValid(() => _checkFragmentCycles(document))) {
+      for (var operation in operations) {
+        isValid(() => _checkFields(document, operation, _schema));
+      }
+    }
+    return errors;
+  }
+
   /// Executes an operation of a parsed [document]; see [parseAndExecute].
   Future executeRequest(
     GraphQLSchema schema,
@@ -314,6 +355,7 @@ class GraphQL {
     initialValue,
     Map<String, dynamic> globalVariables = const <String, dynamic>{},
   }) async {
+    _checkOperationNames(document);
     var operation = getOperation(document, operationName);
     // Read again, in case the document was changed since it last ran.
     _fragments[document] = _readFragments(document);
@@ -358,6 +400,30 @@ class GraphQL {
     }
     if (errors.isNotEmpty) throw GraphQLException.withData(errors, data);
     return data;
+  }
+
+  /// Throws if operations of [document] share a name, or if one without a name
+  /// is not the only one.
+  void _checkOperationNames(DocumentContext document) {
+    var operations = document.definitions
+        .whereType<OperationDefinitionContext>()
+        .toList();
+    if (operations.length < 2) return;
+    var names = <String>{};
+    var errors = <GraphQLExceptionError>[];
+    for (var operation in operations) {
+      var name = operation.name;
+      if (name != null && names.add(name)) continue;
+      errors.add(
+        GraphQLExceptionError(
+          name == null
+              ? 'An operation without a name must be the only one.'
+              : 'There can be only one operation named "$name".',
+          locations: [_locationOf(operation.span!)],
+        ),
+      );
+    }
+    if (errors.isNotEmpty) throw GraphQLException(errors);
   }
 
   /// Throws if [operation], or a fragment it uses, is invalid: for example, if it
@@ -413,6 +479,25 @@ class GraphQL {
       if (type is GraphQLObjectType || type is GraphQLUnionType) return type;
       report('A fragment cannot be on type "$name".', condition.span);
       return null;
+    }
+
+    var objectNames = Map<GraphQLType, Set<String?>>.identity();
+    Set<String?> objectNamesOf(GraphQLType type) =>
+        objectNames[type] ??= _objectNamesOf(type).toSet();
+
+    /// Reports a fragment on type [on], at [span], that no object of type
+    /// [parent] can be of.
+    void checkApplies(GraphQLType on, GraphQLType parent, FileSpan? span) {
+      if (identical(on, parent) || on.name == parent.name) return;
+      var possible = objectNamesOf(on), actual = objectNamesOf(parent);
+      // Nothing is known of an interface without types that implement it.
+      if (possible.isEmpty || actual.isEmpty) return;
+      if (actual.any(possible.contains)) return;
+      report(
+        'A fragment on type "${on.name}" can never apply to type '
+        '"${parent.name}".',
+        span,
+      );
     }
 
     // The declared type of each variable, or null if it is reported here.
@@ -625,6 +710,7 @@ class GraphQL {
             continue;
           }
           var on = typeOf(fragment.typeCondition, type);
+          if (on != null) checkApplies(on, type, spread.span);
           if (on != null && visited.add((fragment.name, on))) {
             checkDirectives(
               fragment.directives,
@@ -639,7 +725,10 @@ class GraphQL {
           );
           var condition = fragment.typeCondition;
           var on = condition == null ? type : typeOf(condition, type);
-          if (on != null) check(fragment.selectionSet, on);
+          if (on != null) {
+            checkApplies(on, type, condition?.span);
+            check(fragment.selectionSet, on);
+          }
         }
       }
     }
@@ -662,6 +751,21 @@ class GraphQL {
       maxFields,
     ).check(operation.selectionSet, root);
   }
+
+  /// The names of the object types that an object of [type] can be of.
+  ///
+  /// By name, as introspection extends a copy of the query type.
+  Iterable<String?> _objectNamesOf(GraphQLType type) => switch (type) {
+    GraphQLUnionType(:var possibleTypes) => possibleTypes.expand(
+      _objectNamesOf,
+    ),
+    GraphQLObjectType(:var possibleTypes, :var isInterface) => [
+      if (!isInterface) type.name,
+      for (var t in possibleTypes)
+        if (!t.isInterface) t.name,
+    ],
+    _ => const [],
+  };
 
   static final _typenameField = GraphQLObjectField(
     '__typename',

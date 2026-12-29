@@ -1,5 +1,16 @@
 # Change Log
 
+## 9.2.0
+
+### Breaking changes in 9.2.0
+
+* **Breaking:** A document is rejected if operations share a name, or if one without a name is not the only one.
+* **Breaking:** So is a request with a fragment that can never apply, such as `... on Cat` within a `User`.
+
+### New in 9.2.0
+
+* `GraphQL.validateDocument` gives the errors of a parsed document without running it.
+
 ## 9.1.0
 
 ### Breaking changes in 9.1.0

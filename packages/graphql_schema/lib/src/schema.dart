@@ -216,3 +216,13 @@ const GraphQLClass graphQLClass = GraphQLClass._();
 class GraphQLClass {
   const GraphQLClass._();
 }
+
+/// The canonical instance.
+const GraphQLInputClass graphQLInputClass = GraphQLInputClass._();
+
+/// Signifies that a class should statically generate a
+/// [GraphQLInputObjectType], with a field for each parameter of its
+/// constructor, and a function that creates it from an argument.
+class GraphQLInputClass {
+  const GraphQLInputClass._();
+}

@@ -2,6 +2,45 @@ import 'package:graphql_schema2/graphql_schema2.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('input types can refer to themselves with lazyInputFields', () {
+    late GraphQLInputObjectType node;
+    var created = 0;
+    node = inputObjectType(
+      'Node',
+      inputFields: [inputField('id', graphQLInt.nonNullable())],
+      lazyInputFields: () {
+        created++;
+        return [inputField('children', listOf(node.nonNullable()))];
+      },
+    );
+    expect(created, 0);
+    var nested = {
+      'id': 1,
+      'children': [
+        {'id': 2},
+      ],
+    };
+    expect(node.validate('node', nested).value, nested);
+    expect(node.inputFields.map((f) => f.name), ['id', 'children']);
+    expect(created, 1);
+    expect(
+      node.validate('node', {
+        'id': 1,
+        'children': [<String, dynamic>{}],
+      }).successful,
+      isFalse,
+    );
+  });
+
+  test('lazyInputFields that throw do so each time', () {
+    var type = inputObjectType(
+      'T',
+      lazyInputFields: () => throw StateError(''),
+    );
+    expect(() => type.inputFields, throwsStateError);
+    expect(() => type.inputFields, throwsStateError);
+  });
+
   var typeType = enumTypeFromStrings('Type', ['FIRE', 'WATER', 'GRASS']);
 
   var pokemonType = objectType(

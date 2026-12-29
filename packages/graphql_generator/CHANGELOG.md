@@ -1,5 +1,12 @@
 # Change Log
 
+## 9.1.0
+
+### New in 9.1.0
+
+* Requires `graphql_schema2` 9.1.0.
+* A class with `@graphQLInputClass` gets an input type, and a function that creates it from an argument, such as `createTodoFromInput`. See the README.
+
 ## 9.0.0
 
 **Run the generator again** after upgrading, to get the changes below.

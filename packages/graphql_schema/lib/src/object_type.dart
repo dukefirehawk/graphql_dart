@@ -592,16 +592,38 @@ class GraphQLInputObjectType
   final String? description;
 
   /// A list of the fields that an input object of this type is expected to have.
-  final List<GraphQLInputObjectField> inputFields = [];
+  ///
+  /// Those of `lazyInputFields` are created when this is first read.
+  List<GraphQLInputObjectField> get inputFields {
+    var create = _lazyInputFields;
+    if (create != null) {
+      _lazyInputFields = null;
+      try {
+        _inputFields.addAll([...create()]);
+      } catch (_) {
+        // So that the next read fails too.
+        _lazyInputFields = create;
+        rethrow;
+      }
+    }
+    return _inputFields;
+  }
+
+  final List<GraphQLInputObjectField> _inputFields;
+
+  Iterable<GraphQLInputObjectField> Function()? _lazyInputFields;
 
   /// Creates an input object type of [inputFields].
+  ///
+  /// [lazyInputFields] creates more of them when they are first needed, rather
+  /// than now, so that they can refer to the variable that this type is
+  /// assigned to, or to types that refer back to it.
   GraphQLInputObjectType(
     this.name, {
     this.description,
     Iterable<GraphQLInputObjectField> inputFields = const [],
-  }) {
-    this.inputFields.addAll(inputFields);
-  }
+    this._lazyInputFields,
+  }) : _inputFields = [...inputFields];
 
   @override
   ValidationResult<Map<String, dynamic>> validate(String key, input) {

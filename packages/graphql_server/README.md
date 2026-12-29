@@ -12,7 +12,7 @@ Executes GraphQL queries, mutations and subscriptions against a schema of [`pack
 ```yaml
 dependencies:
   graphql_schema2: ^9.0.0
-  graphql_server2: ^9.1.0
+  graphql_server2: ^9.2.0
 ```
 
 ## Usage
@@ -71,6 +71,23 @@ For the events of a subscription, which are JSON, `GraphQL.errorsOf(event)` give
 See the [API reference](https://pub.dev/documentation/graphql_server2/latest/graphql_server2/GraphQL/parseAndExecute.html) for more.
 
 HTTP handling, like `graphQLHttp` in `graphql-js`, is not included, as it depends on the framework you use. The `graphQLHttp` of `package:angel3_graphql` is an example: [`graphql_http.dart`](https://github.com/dart-backend/graphql_dart/tree/master/packages/angel_graphql/lib/src/graphql_http.dart)
+
+## Validating without running
+
+`validateDocument` gives the errors of a parsed document, without running it. Use it to check your clients' queries in a test, for example before you change the schema or upgrade:
+
+```dart
+import 'package:graphql_parser2/graphql_parser2.dart';
+
+List<GraphQLExceptionError> check(GraphQL graphQL, String text) {
+  var parser = Parser(scan(text));
+  var document = parser.parseDocument();
+  if (parser.errors.isNotEmpty) throw parser.errors.first;
+  return graphQL.validateDocument(document);
+}
+```
+
+It checks every operation of the document. The values of variables, with their defaults, are only checked when a request runs, and fragments that no operation uses are not checked.
 
 ## Limits
 
@@ -174,6 +191,8 @@ See its source: [`graphql_ws.dart`](https://github.com/dart-backend/graphql_dart
 Clients can query the schema itself through introspection, which the `GraphQL` class handles; pass `introspect: false` to turn it off. To reflect a schema yourself, call `reflectSchema` of `package:graphql_server2/introspection.dart`: [API reference](https://pub.dev/documentation/graphql_server2/latest/introspection/reflectSchema.html)
 
 ## Upgrading
+
+**To 9.2.0:** a document is rejected if operations share a name, if one without a name is not the only one, or if a fragment can never apply. To find such queries, see [Validating without running](#validating-without-running).
 
 **To 9.1.0:** requests are validated before they run, a field that fails leaves the `data` of the others, and clients no longer get the message of what a resolver throws, unless it is a `GraphQLException`. If you use `graphql_generator2`, run it again, as resolvers it generated before fail for some `Map`s.
 

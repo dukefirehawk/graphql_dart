@@ -14,16 +14,16 @@ It replaces `convertDartType`, which was removed from `package:graphql_server2` 
 
 ```yaml
 dependencies:
-  graphql_schema2: ^9.0.0
+  graphql_schema2: ^9.1.0
 
 dev_dependencies:
   build_runner: ^2.7.0
-  graphql_generator2: ^9.0.0
+  graphql_generator2: ^9.1.0
 ```
 
 ## Usage
 
-Annotate a class or an enum with `@graphQLClass` (or `@GraphQLClass()`), add a `part` for the generated code, and run `dart run build_runner build`:
+Annotate a class or an enum with `@graphQLClass`, add a `part` for the generated code, and run `dart run build_runner build`:
 
 ```dart
 import 'package:graphql_schema2/graphql_schema2.dart';
@@ -86,6 +86,51 @@ The type of a field is inferred from its Dart type:
 * the `id` of a [`Model`](https://pub.dev/packages/angel3_model) is an `ID`.
 
 To set the type of a field yourself, give the name of a top-level `GraphQLType` with `@GraphQLDocumentation(typeName: #myType)`, or a function that returns it with `@GraphQLDocumentation(type: myTypeFunction)`. An enum field resolves to its Dart value, which its GraphQL enum type outputs as its name, so `typeName` can point to an `enumType` whose names differ from the Dart names.
+
+## Input types
+
+Annotate a class with `@graphQLInputClass` for the type of an argument:
+
+```dart
+@graphQLClass
+enum Priority { low, high }
+
+/// The data to create a todo with.
+@graphQLInputClass
+class CreateTodo {
+  /// What is to be done.
+  final String text;
+  final Priority priority;
+  final DateTime? due;
+
+  CreateTodo({required this.text, this.priority = Priority.low, this.due});
+}
+```
+
+This generates the input type `createTodoGraphQLType`, and the function `createTodoFromInput`, which creates a `CreateTodo` from the argument:
+
+```dart
+field(
+  'createTodo',
+  todoItemGraphQLType,
+  inputs: [GraphQLFieldInput('data', createTodoGraphQLType.nonNullable())],
+  resolve: (_, args) {
+    var data = createTodoFromInput(args['data'] as Map<String, dynamic>);
+    return saveTodo(data.text, data.priority, data.due);
+  },
+);
+```
+
+The input has a field for each parameter of the unnamed constructor, and for nothing else, so a field that only your server sets is not open to clients. For each parameter:
+
+* its field is non-null if its type is, and takes its default value if it is omitted;
+* its type can be a `String`, `int`, `double`, `bool` or `DateTime`, an enum with `@graphQLClass`, another class with `@graphQLInputClass`, or a `List`, `Set` or `Iterable` of these;
+* the doc comment and `@GraphQLDocumentation` of the parameter, or of the field it sets, apply. A type set with `type` or `typeName` must be the nullable one, such as `graphQLId`; it is made non-null if the parameter is;
+* `@exclude`, or `@SerializableField(exclude: true)`, leaves out an optional parameter.
+
+If the schema cannot tell a default value, such as an object, the field is nullable, and the constructor's default is used for `null` too.
+
+A class cannot be both a `@graphQLClass` and a `@graphQLInputClass`, as GraphQL needs types of different names.
 
 ## Documentation and deprecation
 

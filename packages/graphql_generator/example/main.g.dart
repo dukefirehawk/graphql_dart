@@ -49,3 +49,59 @@ final GraphQLObjectType todoItemGraphQLType = objectType(
     ),
   ],
 );
+
+/// Auto-generated from [Priority].
+final GraphQLEnumType<String> priorityGraphQLType = enumTypeFromStrings(
+  'Priority',
+  const ['low', 'high'],
+  inDeclarationOrder: true,
+);
+
+// **************************************************************************
+// _GraphQLInputGenerator
+// **************************************************************************
+
+/// Auto-generated from [CreateTodo].
+final GraphQLInputObjectType createTodoGraphQLType = inputObjectType(
+  'CreateTodo',
+  description: 'The data to create a [TodoItem] with.',
+  lazyInputFields: () => [
+    inputField(
+      'text',
+      graphQLString.nonNullable(),
+      description: 'What is to be done.',
+    ),
+    inputField(
+      'priority',
+      priorityGraphQLType.nonNullable(),
+      defaultValue: 'low',
+    ),
+    inputField(
+      'tags',
+      listOf(graphQLString.nonNullable()).nonNullable(),
+      defaultValue: const <String>[],
+    ),
+    inputField('due', graphQLDate),
+    inputField('hours', graphQLFloat),
+    inputField('subtasks', listOf(createTodoGraphQLType.nonNullable())),
+  ],
+);
+
+/// Creates a [CreateTodo] from [input], an argument of type [createTodoGraphQLType].
+CreateTodo createTodoFromInput(Map<String, dynamic> input) => CreateTodo(
+  text: input['text'] as String,
+  priority: input['priority'] == null
+      ? Priority.low
+      : Priority.values.byName(input['priority'] as String),
+  tags: input['tags'] == null
+      ? const <String>[]
+      : [for (final item in input['tags'] as Iterable) item as String],
+  due: input['due'] as DateTime?,
+  hours: input['hours'] == null ? null : (input['hours'] as num).toDouble(),
+  subtasks: input['subtasks'] == null
+      ? null
+      : [
+          for (final item in input['subtasks'] as Iterable)
+            createTodoFromInput(item as Map<String, dynamic>),
+        ],
+);

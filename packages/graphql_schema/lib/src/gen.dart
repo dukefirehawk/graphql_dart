@@ -68,15 +68,19 @@ GraphQLObjectField<T, Serialized> field<T, Serialized>(
 }
 
 /// Shorthand for generating a [GraphQLInputObjectType].
+///
+/// Use [lazyInputFields] for types that refer to themselves or to each other.
 GraphQLInputObjectType inputObjectType(
   String name, {
   String? description,
   Iterable<GraphQLInputObjectField> inputFields = const [],
+  Iterable<GraphQLInputObjectField> Function()? lazyInputFields,
 }) {
   return GraphQLInputObjectType(
     name,
     description: description,
     inputFields: inputFields,
+    lazyInputFields: lazyInputFields,
   );
 }
 

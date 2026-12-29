@@ -1,3 +1,4 @@
+import 'package:graphql_parser2/graphql_parser2.dart';
 import 'package:graphql_schema2/graphql_schema2.dart';
 import 'package:graphql_server2/graphql_server2.dart';
 import 'package:test/test.dart';
@@ -194,6 +195,46 @@ void main() {
         'A fragment cannot be on type "Int".',
       ),
     ],
+    'possible fragment spreads': [
+      (
+        '{ user { ... on Cat { meow } } }',
+        'A fragment on type "Cat" can never apply to type "User".',
+      ),
+      (
+        '{ user { ...F } } fragment F on Query { name }',
+        'A fragment on type "Query" can never apply to type "User".',
+      ),
+      (
+        '{ user { ... on Named { name } } }',
+        'A fragment on type "Named" can never apply to type "User".',
+      ),
+      (
+        '{ pet { ... on User { name } } }',
+        'A fragment on type "User" can never apply to type "Pet".',
+      ),
+      (
+        '{ ... on Named { ... on User { name } } }',
+        'A fragment on type "User" can never apply to type "Named".',
+      ),
+    ],
+    'unique operation names': [
+      (
+        'query A { name } query A { whole }',
+        'There can be only one operation named "A".',
+      ),
+      (
+        'query A { name } mutation A { wipe }',
+        'There can be only one operation named "A".',
+      ),
+    ],
+    'lone anonymous operation': [
+      (
+        '{ name } query A { name }',
+        'An operation without a name must be the only one.',
+      ),
+      ('query A { name } { name }', 'must be the only one'),
+      ('{ name } { name }', 'must be the only one'),
+    ],
     'no fragment cycles': [
       ('{ ...F } fragment F on Query { ...F }', 'within itself'),
     ],
@@ -248,6 +289,158 @@ void main() {
       }
     });
   }
+
+  test('operation names are checked for the operation that runs too', () async {
+    for (var text in [
+      'query A { name } query A { whole }',
+      'query A { name } { name }',
+    ]) {
+      await expectLater(
+        graphQL.parseAndExecute(text, operationName: 'A'),
+        throwsA(isA<GraphQLException>()),
+        reason: text,
+      );
+    }
+    expect(
+      await graphQL.parseAndExecute(
+        'query A { name } query B { whole }',
+        operationName: 'A',
+      ),
+      {'name': 'root'},
+    );
+  });
+
+  test('fragments on types that overlap can be used', () async {
+    // Both have Fish, though neither extends the other.
+    var swims = objectType(
+      'Swims',
+      isInterface: true,
+      fields: [field('name', graphQLString)],
+    );
+    // No type implements it.
+    var empty = objectType(
+      'Empty',
+      isInterface: true,
+      fields: [field('name', graphQLString)],
+    );
+    var fish = objectType(
+      'Fish',
+      interfaces: [swims],
+      fields: [field('name', graphQLString)],
+    );
+    var animal = GraphQLUnionType('Animal', [fish, cat]);
+    var overlapping = GraphQL(
+      graphQLSchema(
+        queryType: objectType(
+          'Query',
+          fields: [
+            field('animal', animal, resolve: (_, _) => {'name': 'nemo'}),
+            field('swims', swims, resolve: (_, _) => {'name': 'nemo'}),
+            field('fish', fish, resolve: (_, _) => {'name': 'nemo'}),
+            field('empty', empty, resolve: (_, _) => null),
+          ],
+        ),
+      ),
+    );
+    for (var (name, on) in [
+      ('animal', 'Swims'),
+      ('animal', 'Fish'),
+      ('swims', 'Animal'),
+      ('swims', 'Fish'),
+      ('fish', 'Animal'),
+      ('fish', 'Swims'),
+    ]) {
+      for (var text in [
+        '{ $name { ... on $on { __typename } } }',
+        '{ $name { ...F } } fragment F on $on { __typename }',
+      ]) {
+        expect(await overlapping.parseAndExecute(text), {
+          name: {'__typename': 'Fish'},
+        }, reason: text);
+      }
+    }
+    expect(
+      await overlapping.parseAndExecute(
+        '{ empty { ... on Swims { name } } swims { ... on Empty { name } } }',
+      ),
+      {'empty': null, 'swims': isEmpty},
+    );
+  });
+
+  group('validateDocument', () {
+    List<GraphQLExceptionError> validate(String text, [GraphQL? server]) {
+      var parser = Parser(scan(text));
+      var document = parser.parseDocument();
+      expect(parser.errors, isEmpty);
+      return (server ?? graphQL).validateDocument(document);
+    }
+
+    test('gives the errors a request is rejected for', () async {
+      for (var (text, _) in rules.values.expand((requests) => requests)) {
+        expect(
+          validate(text).map((e) => e.toJson()),
+          (await failure(text)).errors.map((e) => e.toJson()),
+          reason: text,
+        );
+      }
+    });
+
+    test('runs nothing', () {
+      expect(validate('mutation { wipe }'), isEmpty);
+      expect(validate('{ echo(n: 1) __schema { types { name } } }'), isEmpty);
+      expect(calls, isEmpty);
+      expect(received, isNull);
+    });
+
+    test('checks every operation, and tells shared errors once', () {
+      expect(
+        validate(
+          'query A { a ...F } query B { b ...F } query B { ...F } '
+          'fragment F on Query { c }',
+        ).map((e) => e.message),
+        [
+          'There can be only one operation named "B".',
+          'Cannot query field "a" on type "Query".',
+          'Cannot query field "c" on type "Query".',
+          'Cannot query field "b" on type "Query".',
+        ],
+      );
+    });
+
+    test('finds limits and conflicts', () {
+      expect(
+        validate('{ x: name x: whole }').single.message,
+        contains('conflict'),
+      );
+      var limited = GraphQL(graphQLSchema(queryType: user), maxFields: 1);
+      expect(
+        validate('{ a: name b: name }', limited).single.message,
+        contains('more than 1 fields'),
+      );
+    });
+
+    test('needs an operation', () {
+      expect(
+        validate('fragment F on Query { name }').single.message,
+        'This document does not define any operations.',
+      );
+    });
+
+    test('leaves the values of variables to the request', () {
+      expect(validate(r'query($id: ID!) { required(id: $id) }'), isEmpty);
+    });
+
+    test('sees changes of the document', () {
+      var document = Parser(scan('{ ...F } fragment F on Query { name }'))
+          .parseDocument();
+      expect(graphQL.validateDocument(document), isEmpty);
+      document.definitions.removeLast();
+      expect(
+        graphQL.validateDocument(document).single.message,
+        'Unknown fragment "F".',
+      );
+    });
+  });
 
   test('a variable cannot run the resolvers of a mutation', () async {
     for (var type in ['Mutation', 'Mutation!', '[Mutation]']) {

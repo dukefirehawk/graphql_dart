@@ -1,5 +1,12 @@
 # Change Log
 
+## 9.1.0
+
+### New in 9.1.0
+
+* `@graphQLInputClass`, for which `graphql_generator2` 9.1.0 generates input types.
+* `GraphQLInputObjectType` and `inputObjectType` have `lazyInputFields`, for input types that refer to themselves or each other.
+
 ## 9.0.0
 
 ### Breaking changes in 9.0.0

@@ -25,7 +25,7 @@ To execute queries against a schema, use [`package:graphql_server2`](https://pub
 
 ```yaml
 dependencies:
-  graphql_schema2: ^9.0.0
+  graphql_schema2: ^9.1.0
 ```
 
 ## Usage
@@ -184,7 +184,9 @@ final todoInput = inputObjectType(
 );
 ```
 
-`inputField` takes a `defaultValue`, which an omitted field is given.
+`inputField` takes a `defaultValue`, which an omitted field is given. If input types refer to themselves or to each other, give `inputObjectType` those fields as `lazyInputFields: () => [...]`.
+
+To generate an input type from a Dart class, annotate it with `@graphQLInputClass`, and use [`package:graphql_generator2`](https://pub.dev/packages/graphql_generator2).
 
 `coerceToInputObject()` builds the input type of an object type, named `${name}Input`. It is built once, and shared by every field that refers to the object type, so a type that refers to itself works. A field whose type cannot be an input is left out if it is nullable, such as a union or an interface; a non-null one, an interface itself, or an object with no input fields left, throws an `UnsupportedError`.
 
